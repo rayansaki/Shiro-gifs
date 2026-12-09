@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { cleanTerm, countBlocks, findGifTags, gifAllowed, parseEvery, repliesSinceLastGif, stripGifTags } from '../src/tags.js';
+import { anchorFor, cleanTerm, countBlocks, findGifTags, gifAllowed, normalizeText, parseEvery, repliesSinceLastGif, stripGifTags } from '../src/tags.js';
 
 test('a tag at the end of a reply is found and removed', () => {
     const stripped = stripGifTags('She groans.\n\n[gif: facepalm]');
@@ -115,13 +115,13 @@ test('blocks are separated by blank lines', () => {
 
 test('a tag after the second paragraph is placed after two blocks', () => {
     const stripped = stripGifTags('First.\n\nSecond.\n[gif: shrug]\n\nThird.');
-    assert.deepEqual(stripped.placements, [{ term: 'shrug', block: 2 }]);
+    assert.deepEqual(stripped.placements, [{ term: 'shrug', block: 2, anchor: 'Second.' }]);
     assert.equal(stripped.text, 'First.\n\nSecond.\n\nThird.');
 });
 
 test('a tag in the middle of a paragraph is placed after that paragraph', () => {
     const stripped = stripGifTags('First.\n\nShe says [gif: wave] hello.\n\nThird.');
-    assert.deepEqual(stripped.placements, [{ term: 'wave', block: 2 }]);
+    assert.deepEqual(stripped.placements, [{ term: 'wave', block: 2, anchor: 'She says' }]);
 });
 
 test('a tag at the very start is placed before the first block, at the very end after the last', () => {
@@ -131,10 +131,28 @@ test('a tag at the very start is placed before the first block, at the very end 
 
 test('earlier tags do not change the position of later ones', () => {
     const stripped = stripGifTags('One.\n[gif: a]\n\nTwo.\n[gif: b]');
-    assert.deepEqual(stripped.placements, [{ term: 'a', block: 1 }, { term: 'b', block: 2 }]);
+    assert.deepEqual(stripped.placements, [{ term: 'a', block: 1, anchor: 'One.' }, { term: 'b', block: 2, anchor: 'Two.' }]);
 });
 
 test('placements leave out tags with no search term', () => {
     const stripped = stripGifTags('One.\n[gif: "  "]\n[gif: real]');
     assert.deepEqual(stripped.placements.map(p => p.term), ['real']);
+});
+
+test('text is normalized the way a reader sees it', () => {
+    assert.equal(normalizeText('<tell note="x">She *leans*  back</tell> and\n\ncrosses'), 'She leans back and crosses');
+    assert.equal(normalizeText('  _a_ `b` ~c~ '), 'a b c');
+});
+
+test('the anchor is the end of the last paragraph before the tag, up to 40 characters', () => {
+    const reply = '<scene>Sunday | night</scene>\n\nShiro scowls.\n\n"Seriously, Rayan, these shoes are an absolute health hazard, who designed these things?"\n[gif: eye roll]\n\n<tell>She leans back</tell>';
+    const [placement] = stripGifTags(reply).placements;
+    assert.equal(placement.anchor, 'health hazard, who designed these things?"'.slice(-40));
+    assert.equal(placement.anchor.length, 40);
+    assert.equal(placement.block, 3);
+});
+
+test('an anchor is empty when nothing comes before the tag', () => {
+    assert.equal(anchorFor(''), '');
+    assert.equal(stripGifTags('[gif: a]\nText.').placements[0].anchor, '');
 });

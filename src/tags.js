@@ -26,6 +26,30 @@ export function cleanTerm(raw) {
     return term.trim();
 }
 
+// Characters that Markdown turns into formatting, so they are not in the text a reader sees.
+const MARKUP = /[*_~`#>\\]/g;
+/** How much of the text before a tag is remembered to find the spot again in the drawn message. */
+export const ANCHOR_LENGTH = 40;
+
+/**
+ * Text as it reads once drawn: HTML tags and Markdown marks removed, runs of white space turned
+ * into one space. The extension compares the raw reply and the drawn message in this form.
+ */
+export function normalizeText(text) {
+    return String(text ?? '').replace(/<[^>]*>/g, '').replace(MARKUP, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * The end of the last paragraph before a tag, in normalized form (up to 40 characters), or '' when
+ * nothing comes before it. Used to find the paragraph in the drawn message, because counting
+ * paragraphs in the drawn message goes wrong when a reply has custom tags (<scene>, <tell>, ...)
+ * that are drawn as something other than paragraphs.
+ */
+export function anchorFor(before) {
+    const blocks = String(before ?? '').trimEnd().split(/\n[ \t]*\n/);
+    return normalizeText(blocks[blocks.length - 1]).slice(-ANCHOR_LENGTH).trim();
+}
+
 /** How many blocks of text (separated by blank lines) a text has. */
 export function countBlocks(text) {
     const trimmed = String(text ?? '').trim();
@@ -42,7 +66,7 @@ export function findGifTags(text) {
     const tags = [];
     for (const match of source.matchAll(TAG)) {
         const before = source.slice(0, match.index).replace(/\[\s*gif\s*:[^\[\]\n]{0,120}\]/gi, '');
-        tags.push({ start: match.index, end: match.index + match[0].length, term: cleanTerm(match[1]), block: countBlocks(before) });
+        tags.push({ start: match.index, end: match.index + match[0].length, term: cleanTerm(match[1]), block: countBlocks(before), anchor: anchorFor(before) });
     }
     return tags;
 }
@@ -51,7 +75,7 @@ export function findGifTags(text) {
  * Removes every tag from a text and returns the cleaned text and the search terms (empty ones
  * dropped). Spaces around a removed tag are tidied; a tag in the middle of a line keeps one space
  * between the words on either side.
- * @returns {{text: string, terms: string[], placements: {term: string, block: number}[], changed: boolean}}
+ * @returns {{text: string, terms: string[], placements: {term: string, block: number, anchor: string}[], changed: boolean}}
  */
 export function stripGifTags(text) {
     const source = String(text ?? '');
@@ -75,7 +99,7 @@ export function stripGifTags(text) {
     }
     result += source.slice(last);
     result = result.replace(/\n{3,}/g, '\n\n').trim();
-    const placements = tags.filter(tag => tag.term).map(tag => ({ term: tag.term, block: tag.block }));
+    const placements = tags.filter(tag => tag.term).map(tag => ({ term: tag.term, block: tag.block, anchor: tag.anchor }));
     return { text: result, terms: placements.map(item => item.term), placements, changed: true };
 }
 

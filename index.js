@@ -13,6 +13,7 @@
  */
 
 import { DEFAULT_EVERY, gifAllowed, parseEvery, stripGifTags } from './src/tags.js';
+import { findAnchorChild } from './src/place.js';
 import {
     DEFAULT_ORIENTATION,
     DEFAULT_PROVIDER,
@@ -123,8 +124,11 @@ function pick(results, exclude) {
 
 // -- The GIF stored on a message -------------------------------------------------
 //
-// message.extra.shiro_gif = { term, provider, block, items: [{ url, id }], index }
-//   block: the GIF is shown after this many paragraphs (null = at the end)
+// message.extra.shiro_gif = { term, provider, anchor, block, items: [{ url, id }], index }
+//   anchor: the end of the paragraph before the tag; the GIF is shown after that paragraph
+//           ('' = before the first paragraph, null = not recorded)
+//   block: how many blocks of text came before the tag; used when the anchor cannot be found
+//          (null = at the end)
 //   items: every GIF found for this message; index: the one shown
 
 /** Takes a 0.1.0 GIF out of the message's SillyTavern media (it was stored there before 0.2.0). */
@@ -150,6 +154,7 @@ function ownGif(message) {
         dropLegacyMedia(message, own.url);
         own.items = own.url ? [{ url: own.url, id: own.id ?? '' }] : [];
         own.index = 0;
+        own.anchor = null;
         own.block = null;
         delete own.url;
         delete own.id;
@@ -189,9 +194,34 @@ function signature(own) {
 }
 
 /**
- * Makes sure every message that has a GIF shows it in the right place in its text: after the
- * paragraph the tag was in, or at the end. Safe to run any number of times; it does nothing when
- * everything is already in place. Runs after SillyTavern redraws a message, which wipes the GIF.
+ * Where a message's GIF belongs inside its drawn text: after the paragraph the tag followed, found
+ * by the remembered end of that paragraph; failing that, by counting paragraphs; failing that, at
+ * the end. Returns { mode: 'start' | 'end' } or { mode: 'after', element }.
+ */
+function targetFor(text, own) {
+    if (own.anchor === '') return { mode: 'start' };
+    if (own.anchor) {
+        const element = findAnchorChild(text[0], own.anchor, '.shirogifs-inline');
+        if (element) return { mode: 'after', element };
+    }
+    const block = Number.isInteger(own.block) ? own.block : Infinity;
+    const paragraphs = text.children('p');
+    if (block <= 0) return { mode: 'start' };
+    if (block >= paragraphs.length) return { mode: 'end' };
+    return { mode: 'after', element: paragraphs[block - 1] };
+}
+
+function isInPlace(gif, text, target) {
+    if (gif.parent()[0] !== text[0]) return false;
+    if (target.mode === 'start') return gif.prevAll().length === 0;
+    if (target.mode === 'end') return gif.nextAll('p').length === 0;
+    return gif.prev()[0] === target.element;
+}
+
+/**
+ * Makes sure every message that has a GIF shows it in the right place in its text. Safe to run any
+ * number of times; it does nothing when everything is already in place. Runs after SillyTavern
+ * redraws a message, which wipes the GIF.
  */
 function placeGifs() {
     const context = ctx();
@@ -213,13 +243,11 @@ function placeGifs() {
             gif = buildInline(own).attr('data-sig', signature(own));
             existing.remove();
         }
-        const paragraphs = text.children('p');
-        const block = Number.isInteger(own.block) ? own.block : Infinity;
-        const wanted = Math.min(Math.max(block, 0), paragraphs.length);
-        if (gif.parent()[0] === text[0] && gif.prevAll('p').length === wanted) return;
-        if (wanted === 0) text.prepend(gif);
-        else if (wanted >= paragraphs.length) text.append(gif);
-        else $(paragraphs[wanted - 1]).after(gif);
+        const target = targetFor(text, own);
+        if (isInPlace(gif, text, target)) return;
+        if (target.mode === 'start') text.prepend(gif);
+        else if (target.mode === 'end') text.append(gif);
+        else $(target.element).after(gif);
     });
 }
 
@@ -252,7 +280,7 @@ function watchChat() {
 /** Results of the last search for a message, so stepping to another GIF does not search again. Lost on reload. */
 const resultsCache = new WeakMap();
 
-async function attachGif(message, gif, term, block) {
+async function attachGif(message, gif, placement) {
     const context = ctx();
     // The chat was closed or changed while the search ran.
     if (context.chat.indexOf(message) < 0) return;
@@ -260,9 +288,10 @@ async function attachGif(message, gif, term, block) {
     // One GIF record per message.
     if (message.extra.shiro_gif) return;
     message.extra.shiro_gif = {
-        term,
+        term: placement.term,
         provider: normalizeProvider(settings().provider),
-        block: Number.isInteger(block) ? block : null,
+        anchor: typeof placement.anchor === 'string' ? placement.anchor : null,
+        block: Number.isInteger(placement.block) ? placement.block : null,
         items: [{ url: gif.url, id: gif.id }],
         index: 0,
     };
@@ -280,7 +309,7 @@ async function findAndAttach(message, placement) {
             return;
         }
         resultsCache.set(message, { term: placement.term, provider: normalizeProvider(settings().provider), results });
-        await attachGif(message, gif, placement.term, placement.block);
+        await attachGif(message, gif, placement);
     } catch (error) {
         console.error(LOG_PREFIX, error);
         notify('warning', error instanceof GifSearchError ? error.message : `Could not add a GIF: ${error?.message || error}`);
@@ -397,6 +426,19 @@ function onMessageReceived(messageId, type) {
     findAndAttach(message, placement);
 }
 
+/**
+ * A swipe or regenerate is about to replace the last reply, so its GIF goes now, not when the new
+ * text has finished arriving. (A swipe back to an older version of the reply does not bring it back.)
+ */
+function onGenerationStarted(type, _options, dryRun) {
+    if (dryRun || !REPLACING_TYPES.has(type) || !settings().enabled) return;
+    const message = ctx().chat?.at(-1);
+    if (!message || message.is_user || !message.extra?.shiro_gif) return;
+    removeOwnGif(message);
+    placeGifs();
+    ctx().saveChat?.();
+}
+
 function onMessageRendered(messageId) {
     const context = ctx();
     const message = context.chat?.[messageId];
@@ -478,6 +520,7 @@ async function init() {
     bindControls();
     watchChat();
     const context = ctx();
+    context.eventSource.on(context.eventTypes.GENERATION_STARTED, onGenerationStarted);
     context.eventSource.on(context.eventTypes.MESSAGE_RECEIVED, onMessageReceived);
     context.eventSource.on(context.eventTypes.CHARACTER_MESSAGE_RENDERED, onMessageRendered);
     context.eventSource.on(context.eventTypes.CHAT_CHANGED, () => setTimeout(schedulePlace, 0));

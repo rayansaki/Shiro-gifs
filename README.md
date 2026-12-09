@@ -57,11 +57,12 @@ SillyTavern → Extensions → Install extension → paste `https://github.com/r
 - Searches run in the browser. If the browser blocks one, the extension retries through SillyTavern's CORS proxy, which needs `enableCorsProxy: true` in `config.yaml`.
 - Giphy and KLIPY free keys have request limits and their own terms; check them when you make a key.
 - Chats with a GIF from 0.1.0 are upgraded automatically the first time they are shown.
-- Paragraphs are counted by blank lines. A reply with lists or code blocks may place the GIF one paragraph off. If a reply has no blank-line paragraphs, the GIF goes at the end.
+- The spot is found by remembering the end of the paragraph before the tag and looking for it in the drawn message, so custom tags such as `<scene>` or `<tell>` do not throw it off. If that text cannot be found (for example a regex script rewrites it, or a very short paragraph appears twice), it falls back to counting paragraphs by blank lines, then to the end of the message.
+- A swipe or regenerate removes the GIF as soon as it starts, not when the new text has finished. Swiping back to an older version of the reply does not bring the GIF back.
 
-## Not yet checked in SillyTavern (0.2.0)
+## Not yet checked in SillyTavern (0.2.1)
 
-- That each swipe of a reply keeps its own GIF (or none), and how the GIF behaves when a message is edited.
+- How the GIF behaves when a message is edited.
 - KLIPY: its answer format is only partly documented, so the code accepts several layouts.
 - Another extension that redraws message text could make the GIF flicker for a moment before it is put back.
 
