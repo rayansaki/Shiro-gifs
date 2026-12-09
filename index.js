@@ -2,21 +2,30 @@
  * Shiro Gifs for SillyTavern.
  *
  * When a character's reply contains a tag like [gif: facepalm], this extension takes the tag out of
- * the message, searches Giphy or KLIPY for those words, and attaches the GIF it finds to the message.
- * The result is saved with the message, so reloading the chat shows the same GIF and never searches
- * again. Nothing is added to the prompt: tell the model about the tag in your preset.
+ * the message, searches Giphy or KLIPY for those words, and shows the GIF inside the message, after
+ * the paragraph the tag was in. The result is saved with the message, so reloading the chat shows
+ * the same GIF and never searches again. Small arrows on the GIF step through the GIFs found so
+ * far; the right arrow on the last one searches for another.
+ *
+ * The GIF is not stored as SillyTavern media: the extension draws it itself, so SillyTavern's picture
+ * toolbar does not appear and nothing is ever sent to the model. Nothing is added to the prompt:
+ * tell the model about the tag in your preset.
  */
 
 import { DEFAULT_EVERY, gifAllowed, parseEvery, stripGifTags } from './src/tags.js';
 import {
+    DEFAULT_ORIENTATION,
     DEFAULT_PROVIDER,
     DEFAULT_RATING,
     GifSearchError,
+    ORIENTATIONS,
     PROVIDERS,
     RATINGS,
+    normalizeOrientation,
     normalizeProvider,
     normalizeRating,
-    searchGif,
+    pickGif,
+    searchGifs,
 } from './src/providers.js';
 
 const MODULE = 'shiro_gifs';
@@ -29,6 +38,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     giphyKey: '',
     klipyKey: '',
     rating: DEFAULT_RATING,
+    orientation: DEFAULT_ORIENTATION,
     every: DEFAULT_EVERY,
     customerId: '',
 });
@@ -81,9 +91,9 @@ function notify(kind, text) {
 
 let warnedAboutKey = false;
 
-async function search(term) {
+function searchAll(term) {
     const s = settings();
-    return searchGif(s.provider, {
+    return searchGifs(s.provider, {
         key: currentKey(),
         term,
         rating: s.rating,
@@ -91,59 +101,256 @@ async function search(term) {
     });
 }
 
-// -- Putting a GIF on a message ------------------------------------------------
+/** The width and height of a picture, found by loading it. Used when the service does not send sizes. */
+function measureImage(url, timeoutMs = 5000) {
+    return new Promise(resolve => {
+        const image = new Image();
+        const finish = value => {
+            clearTimeout(timer);
+            image.onload = image.onerror = null;
+            resolve(value);
+        };
+        const timer = setTimeout(() => finish(null), timeoutMs);
+        image.onload = () => finish({ width: image.naturalWidth, height: image.naturalHeight });
+        image.onerror = () => finish(null);
+        image.src = url;
+    });
+}
 
-/** Takes a GIF this extension added out of a message (before a swipe or regenerate puts new text in). */
+function pick(results, exclude) {
+    return pickGif(results, { orientation: settings().orientation, exclude, measure: measureImage });
+}
+
+// -- The GIF stored on a message -------------------------------------------------
+//
+// message.extra.shiro_gif = { term, provider, block, items: [{ url, id }], index }
+//   block: the GIF is shown after this many paragraphs (null = at the end)
+//   items: every GIF found for this message; index: the one shown
+
+/** Takes a 0.1.0 GIF out of the message's SillyTavern media (it was stored there before 0.2.0). */
+function dropLegacyMedia(message, url) {
+    const media = message.extra?.media;
+    if (!url || !Array.isArray(media)) return;
+    message.extra.media = media.filter(item => item?.url !== url);
+    if (!message.extra.media.length) {
+        delete message.extra.media;
+        delete message.extra.media_display;
+        delete message.extra.media_index;
+        delete message.extra.inline_image;
+    } else {
+        message.extra.media_index = Math.max(0, Math.min(message.extra.media_index ?? 0, message.extra.media.length - 1));
+    }
+}
+
+/** The message's GIF record, with a 0.1.0 record upgraded to the current layout. */
+function ownGif(message) {
+    const own = message?.extra?.shiro_gif;
+    if (!own || typeof own !== 'object') return null;
+    if (!Array.isArray(own.items)) {
+        dropLegacyMedia(message, own.url);
+        own.items = own.url ? [{ url: own.url, id: own.id ?? '' }] : [];
+        own.index = 0;
+        own.block = null;
+        delete own.url;
+        delete own.id;
+        ctx().saveChat?.();
+    }
+    if (!own.items.length) return null;
+    own.index = Math.max(0, Math.min(Number(own.index) || 0, own.items.length - 1));
+    return own;
+}
+
 function removeOwnGif(message) {
     const own = message.extra?.shiro_gif;
     if (!own) return;
-    if (Array.isArray(message.extra.media)) {
-        message.extra.media = message.extra.media.filter(item => item?.url !== own.url);
-        message.extra.media_index = Math.max(0, Math.min(message.extra.media_index ?? 0, message.extra.media.length - 1));
-        if (!message.extra.media.length) {
-            delete message.extra.media;
-            delete message.extra.media_display;
-            delete message.extra.media_index;
-            delete message.extra.inline_image;
-        }
-    }
+    dropLegacyMedia(message, own.url);
     delete message.extra.shiro_gif;
 }
 
-async function attachGif(message, gif, term) {
+// -- Drawing the GIF inside the message -------------------------------------------
+
+function buildInline(own) {
+    const item = own.items[own.index];
+    const wrap = $('<div class="shirogifs-inline"></div>');
+    const image = $('<img class="shirogifs-img" decoding="async">').attr({ src: item.url, alt: own.term, title: own.term });
+    image.on('error', () => wrap.addClass('shirogifs-broken'));
+    const controls = $('<div class="shirogifs-controls"></div>');
+    const previous = $('<div class="shirogifs-prev fa-solid fa-chevron-left" title="Previous GIF"></div>');
+    if (own.index === 0) previous.addClass('shirogifs-disabled');
+    const counter = $('<div class="shirogifs-counter"></div>').text(`${own.index + 1}/${own.items.length}`);
+    const next = $('<div class="shirogifs-next fa-solid fa-chevron-right" title="Next GIF (searches for a new one after the last)"></div>');
+    controls.append(previous, counter, next);
+    wrap.append(image, controls);
+    return wrap;
+}
+
+function signature(own) {
+    return `${own.items[own.index].url}|${own.index}|${own.items.length}|${own.term}`;
+}
+
+/**
+ * Makes sure every message that has a GIF shows it in the right place in its text: after the
+ * paragraph the tag was in, or at the end. Safe to run any number of times; it does nothing when
+ * everything is already in place. Runs after SillyTavern redraws a message, which wipes the GIF.
+ */
+function placeGifs() {
     const context = ctx();
-    const messageId = context.chat.indexOf(message);
+    $('#chat .mes').each(function () {
+        const element = $(this);
+        const message = context.chat?.[Number(element.attr('mesid'))];
+        const text = element.find('.mes_text').first();
+        const existing = text.children('.shirogifs-inline').first();
+        const own = message ? ownGif(message) : null;
+        if (!own) {
+            if (existing.length) existing.remove();
+            return;
+        }
+        // Do not draw into the box while the message is being edited.
+        if (!text.length || text.find('.edit_textarea').length) return;
+
+        let gif = existing;
+        if (!gif.length || gif.attr('data-sig') !== signature(own)) {
+            gif = buildInline(own).attr('data-sig', signature(own));
+            existing.remove();
+        }
+        const paragraphs = text.children('p');
+        const block = Number.isInteger(own.block) ? own.block : Infinity;
+        const wanted = Math.min(Math.max(block, 0), paragraphs.length);
+        if (gif.parent()[0] === text[0] && gif.prevAll('p').length === wanted) return;
+        if (wanted === 0) text.prepend(gif);
+        else if (wanted >= paragraphs.length) text.append(gif);
+        else $(paragraphs[wanted - 1]).after(gif);
+    });
+}
+
+let placePending = false;
+function schedulePlace() {
+    if (placePending) return;
+    placePending = true;
+    requestAnimationFrame(() => {
+        placePending = false;
+        try {
+            placeGifs();
+        } catch (error) {
+            console.error(LOG_PREFIX, 'Could not place a GIF', error);
+        }
+    });
+}
+
+function watchChat() {
+    const chat = document.getElementById('chat');
+    if (!chat) return;
+    new MutationObserver(records => {
+        // Our own GIF being drawn is not a reason to look again.
+        if (records.every(record => $(record.target).closest('.shirogifs-inline').length)) return;
+        schedulePlace();
+    }).observe(chat, { childList: true, subtree: true });
+}
+
+// -- Finding GIFs -------------------------------------------------------------------
+
+/** Results of the last search for a message, so stepping to another GIF does not search again. Lost on reload. */
+const resultsCache = new WeakMap();
+
+async function attachGif(message, gif, term, block) {
+    const context = ctx();
     // The chat was closed or changed while the search ran.
-    if (messageId < 0) return;
+    if (context.chat.indexOf(message) < 0) return;
     message.extra = message.extra && typeof message.extra === 'object' ? message.extra : {};
-    // One GIF per message.
+    // One GIF record per message.
     if (message.extra.shiro_gif) return;
-    context.ensureMessageMediaIsArray?.(message);
-    if (!Array.isArray(message.extra.media)) message.extra.media = [];
-    if (!message.extra.media.length && !message.extra.media_display) message.extra.media_display = 'gallery';
-    // A message that already shows media as a gallery keeps doing so.
-    message.extra.inline_image = !(message.extra.media.length && !message.extra.inline_image);
-    message.extra.media.push({ url: gif.url, type: 'image', title: term, source: 'generated' });
-    message.extra.media_index = message.extra.media.length - 1;
-    message.extra.shiro_gif = { term, provider: normalizeProvider(settings().provider), id: gif.id, url: gif.url };
-    const element = $(`#chat .mes[mesid="${messageId}"]`);
-    if (element.length) context.appendMediaToMessage(message, element);
+    message.extra.shiro_gif = {
+        term,
+        provider: normalizeProvider(settings().provider),
+        block: Number.isInteger(block) ? block : null,
+        items: [{ url: gif.url, id: gif.id }],
+        index: 0,
+    };
+    placeGifs();
     await context.saveChat();
     setTimeout(() => context.scrollOnMediaLoad?.(), 100);
 }
 
-async function findAndAttach(message, term) {
+async function findAndAttach(message, placement) {
     try {
-        const gif = await search(term);
+        const results = await searchAll(placement.term);
+        const gif = await pick(results, new Set());
         if (!gif) {
-            notify('info', `No GIF found for "${term}".`);
+            notify('info', `No GIF found for "${placement.term}".`);
             return;
         }
-        await attachGif(message, gif, term);
+        resultsCache.set(message, { term: placement.term, provider: normalizeProvider(settings().provider), results });
+        await attachGif(message, gif, placement.term, placement.block);
     } catch (error) {
         console.error(LOG_PREFIX, error);
         notify('warning', error instanceof GifSearchError ? error.message : `Could not add a GIF: ${error?.message || error}`);
     }
+}
+
+const rerolling = new WeakSet();
+
+/** Adds another GIF for the same words to the message and shows it. */
+async function reroll(message) {
+    if (rerolling.has(message)) return;
+    const own = ownGif(message);
+    if (!own) return;
+    if (!currentKey()) {
+        notify('warning', `No ${PROVIDERS[normalizeProvider(settings().provider)].label} API key is set.`);
+        return;
+    }
+    rerolling.add(message);
+    const image = $(`#chat .mes[mesid="${ctx().chat.indexOf(message)}"] .shirogifs-img`).addClass('fa-fade');
+    try {
+        const provider = normalizeProvider(settings().provider);
+        let cached = resultsCache.get(message);
+        if (!cached || cached.term !== own.term || cached.provider !== provider) {
+            cached = { term: own.term, provider, results: await searchAll(own.term) };
+            resultsCache.set(message, cached);
+        }
+        const gif = await pick(cached.results, new Set(own.items.map(item => item.url)));
+        if (!gif) {
+            notify('info', `No other GIFs found for "${own.term}".`);
+            return;
+        }
+        // The chat or message changed while the search ran.
+        if (!ctx().chat.includes(message) || ownGif(message) !== own) return;
+        own.items.push({ url: gif.url, id: gif.id });
+        own.index = own.items.length - 1;
+        placeGifs();
+        await ctx().saveChat();
+    } catch (error) {
+        console.error(LOG_PREFIX, error);
+        notify('warning', error instanceof GifSearchError ? error.message : `Could not find another GIF: ${error?.message || error}`);
+    } finally {
+        rerolling.delete(message);
+        image.removeClass('fa-fade');
+    }
+}
+
+async function stepGif(message, direction) {
+    const own = ownGif(message);
+    if (!own) return;
+    if (direction === 'previous') {
+        if (own.index === 0) return;
+        own.index--;
+    } else if (own.index < own.items.length - 1) {
+        own.index++;
+    } else {
+        await reroll(message);
+        return;
+    }
+    placeGifs();
+    await ctx().saveChat();
+}
+
+function bindControls() {
+    $(document).on('click', '.shirogifs-prev, .shirogifs-next', function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        const button = $(this);
+        const message = ctx().chat?.[Number(button.closest('.mes').attr('mesid'))];
+        if (message) stepGif(message, button.hasClass('shirogifs-prev') ? 'previous' : 'next');
+    });
 }
 
 // -- Reading new replies ---------------------------------------------------------
@@ -174,8 +381,8 @@ function onMessageReceived(messageId, type) {
     // Streamed replies are already on screen; others are drawn right after this event.
     if ($(`#chat .mes[mesid="${messageId}"]`).length) context.updateMessageBlock?.(messageId, message);
 
-    const [term] = stripped.terms;
-    if (!term || message.extra?.shiro_gif) return;
+    const [placement] = stripped.placements;
+    if (!placement || message.extra?.shiro_gif) return;
     if (!currentKey()) {
         if (!warnedAboutKey) {
             warnedAboutKey = true;
@@ -187,7 +394,7 @@ function onMessageReceived(messageId, type) {
         console.debug(LOG_PREFIX, 'Cooldown: no GIF for this reply.');
         return;
     }
-    findAndAttach(message, term);
+    findAndAttach(message, placement);
 }
 
 function onMessageRendered(messageId) {
@@ -207,7 +414,8 @@ async function runTest() {
         return;
     }
     try {
-        const gif = await search('hello');
+        const results = await searchAll('hello');
+        const gif = await pick(results, new Set());
         if (!gif) notify('info', `${label} works, but found nothing for "hello".`);
         else notify('success', `${label} works. Found a GIF on ${new URL(gif.url).hostname}.`);
     } catch (error) {
@@ -247,6 +455,11 @@ async function renderSettings() {
             settings().rating = normalizeRating($(this).val());
             save();
         });
+    $('#shirogifs_orientation').empty().append(ORIENTATIONS.map(value => $('<option>').val(value).text(value[0].toUpperCase() + value.slice(1))))
+        .val(normalizeOrientation(s.orientation)).on('change', function () {
+            settings().orientation = normalizeOrientation($(this).val());
+            save();
+        });
     $('#shirogifs_every').val(parseEvery(s.every)).on('change', function () {
         settings().every = parseEvery($(this).val());
         $(this).val(settings().every);
@@ -262,9 +475,14 @@ async function init() {
     } catch (error) {
         console.error(LOG_PREFIX, 'Could not render the settings panel', error);
     }
+    bindControls();
+    watchChat();
     const context = ctx();
     context.eventSource.on(context.eventTypes.MESSAGE_RECEIVED, onMessageReceived);
     context.eventSource.on(context.eventTypes.CHARACTER_MESSAGE_RENDERED, onMessageRendered);
+    context.eventSource.on(context.eventTypes.CHAT_CHANGED, () => setTimeout(schedulePlace, 0));
+    // Messages already drawn before this extension loaded.
+    schedulePlace();
 }
 
 jQuery(async () => {

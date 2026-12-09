@@ -1,6 +1,6 @@
 {
     "name": "sillytavern-shiro-gifs",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "private": true,
     "description": "SillyTavern extension: turns [gif: search words] tags in replies into a GIF attached to the message (Giphy or KLIPY).",
     "type": "module",

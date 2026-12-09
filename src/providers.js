@@ -15,12 +15,22 @@ export const DEFAULT_PROVIDER = 'giphy';
 export const RATINGS = ['g', 'pg', 'pg-13', 'r'];
 export const DEFAULT_RATING = 'pg-13';
 
+export const ORIENTATIONS = ['landscape', 'any', 'portrait'];
+export const DEFAULT_ORIENTATION = 'landscape';
+
 /** How many of the best matches a result is chosen from, so the same word does not always give the same GIF. */
 const CHOOSE_FROM = 3;
-const RESULTS_REQUESTED = 8;
+/** Enough results that some are wide even when the best matches are tall. */
+const RESULTS_REQUESTED = 20;
+/** How many results of unknown size are loaded to measure them, when the service does not send sizes. */
+const MEASURE_LIMIT = 8;
 
 export function normalizeProvider(value) {
     return Object.hasOwn(PROVIDERS, value) ? value : DEFAULT_PROVIDER;
+}
+
+export function normalizeOrientation(value) {
+    return ORIENTATIONS.includes(value) ? value : DEFAULT_ORIENTATION;
 }
 
 export function normalizeRating(value) {
@@ -85,11 +95,39 @@ export function parseResults(provider, json) {
     return provider === 'klipy' ? klipyResults(json) : giphyResults(json);
 }
 
-/** One result, picked at random from the best few. */
-export function chooseGif(results, random = Math.random) {
-    if (!results.length) return null;
-    const pool = results.slice(0, CHOOSE_FROM);
-    return pool[Math.min(pool.length - 1, Math.floor(random() * pool.length))];
+/**
+ * Chooses one result: skips the ones in `exclude` (addresses already shown), prefers the wanted
+ * shape when sizes are known (loading results of unknown size with `measure` first), and picks at
+ * random from the best three that remain. When nothing has the wanted shape, any shape is used.
+ * @param {{url: string, width: number, height: number}[]} results
+ * @param {{orientation?: string, exclude?: Set<string>, random?: () => number, measure?: ((url: string) => Promise<{width: number, height: number}|null>)|null}} [options]
+ */
+export async function pickGif(results, { orientation = DEFAULT_ORIENTATION, exclude = new Set(), random = Math.random, measure = null } = {}) {
+    let pool = results.filter(result => !exclude.has(result.url));
+    if (!pool.length) return null;
+    const wanted = normalizeOrientation(orientation);
+    if (wanted !== 'any') {
+        if (measure) {
+            const unknown = pool.filter(result => !(result.width > 0 && result.height > 0)).slice(0, MEASURE_LIMIT);
+            await Promise.all(unknown.map(async result => {
+                try {
+                    const size = await measure(result.url);
+                    if (size?.width > 0 && size?.height > 0) {
+                        result.width = size.width;
+                        result.height = size.height;
+                    }
+                } catch {
+                    // An address that cannot be measured is simply treated as unknown.
+                }
+            }));
+        }
+        const fits = result => result.width > 0 && result.height > 0
+            && (wanted === 'landscape' ? result.width >= result.height : result.height > result.width);
+        const preferred = pool.filter(fits);
+        if (preferred.length) pool = preferred;
+    }
+    const best = pool.slice(0, CHOOSE_FROM);
+    return best[Math.min(best.length - 1, Math.floor(random() * best.length))];
 }
 
 export class GifSearchError extends Error {}
@@ -117,13 +155,13 @@ async function fetchJson(url, fetchImpl, useProxy) {
 }
 
 /**
- * Searches one provider and returns the chosen GIF, or null when nothing matched.
- * @returns {Promise<{id: string, title: string, url: string, width: number, height: number}|null>}
+ * Searches one provider and returns the usable results, best match first (empty when nothing matched).
+ * @returns {Promise<{id: string, title: string, url: string, width: number, height: number}[]>}
  */
-export async function searchGif(provider, options, { fetchImpl = (...args) => fetch(...args), useProxy = true, random = Math.random } = {}) {
+export async function searchGifs(provider, options, { fetchImpl = (...args) => fetch(...args), useProxy = true } = {}) {
     const name = normalizeProvider(provider);
     if (!options.key) throw new GifSearchError(`No ${PROVIDERS[name].label} API key is set.`);
-    if (!options.term) return null;
+    if (!options.term) return [];
     const json = await fetchJson(buildSearchUrl(name, options), fetchImpl, useProxy);
-    return chooseGif(parseResults(name, json), random);
+    return parseResults(name, json);
 }

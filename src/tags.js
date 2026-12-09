@@ -26,12 +26,23 @@ export function cleanTerm(raw) {
     return term.trim();
 }
 
-/** Every tag in a text, in order, with its position and cleaned search term. */
+/** How many blocks of text (separated by blank lines) a text has. */
+export function countBlocks(text) {
+    const trimmed = String(text ?? '').trim();
+    return trimmed ? trimmed.split(/\n[ \t]*\n/).length : 0;
+}
+
+/**
+ * Every tag in a text, in order, with its position and cleaned search term. `block` is how many
+ * blocks of text come before the tag, counting the block the tag is in: the GIF is shown after
+ * that many paragraphs.
+ */
 export function findGifTags(text) {
     const source = String(text ?? '');
     const tags = [];
     for (const match of source.matchAll(TAG)) {
-        tags.push({ start: match.index, end: match.index + match[0].length, term: cleanTerm(match[1]) });
+        const before = source.slice(0, match.index).replace(/\[\s*gif\s*:[^\[\]\n]{0,120}\]/gi, '');
+        tags.push({ start: match.index, end: match.index + match[0].length, term: cleanTerm(match[1]), block: countBlocks(before) });
     }
     return tags;
 }
@@ -40,12 +51,12 @@ export function findGifTags(text) {
  * Removes every tag from a text and returns the cleaned text and the search terms (empty ones
  * dropped). Spaces around a removed tag are tidied; a tag in the middle of a line keeps one space
  * between the words on either side.
- * @returns {{text: string, terms: string[], changed: boolean}}
+ * @returns {{text: string, terms: string[], placements: {term: string, block: number}[], changed: boolean}}
  */
 export function stripGifTags(text) {
     const source = String(text ?? '');
     const tags = findGifTags(source);
-    if (!tags.length) return { text: source, terms: [], changed: false };
+    if (!tags.length) return { text: source, terms: [], placements: [], changed: false };
     let result = '';
     let last = 0;
     for (const tag of tags) {
@@ -64,7 +75,8 @@ export function stripGifTags(text) {
     }
     result += source.slice(last);
     result = result.replace(/\n{3,}/g, '\n\n').trim();
-    return { text: result, terms: tags.map(tag => tag.term).filter(Boolean), changed: true };
+    const placements = tags.filter(tag => tag.term).map(tag => ({ term: tag.term, block: tag.block }));
+    return { text: result, terms: placements.map(item => item.term), placements, changed: true };
 }
 
 // -- Cooldown -------------------------------------------------------------------

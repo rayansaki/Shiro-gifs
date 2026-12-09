@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { cleanTerm, findGifTags, gifAllowed, parseEvery, repliesSinceLastGif, stripGifTags } from '../src/tags.js';
+import { cleanTerm, countBlocks, findGifTags, gifAllowed, parseEvery, repliesSinceLastGif, stripGifTags } from '../src/tags.js';
 
 test('a tag at the end of a reply is found and removed', () => {
     const stripped = stripGifTags('She groans.\n\n[gif: facepalm]');
@@ -103,4 +103,38 @@ test('hidden replies still count, system notes and the user do not', () => {
 test("the message being processed does not block itself", () => {
     const current = reply({ shiro_gif: { url: 'old' } });
     assert.equal(repliesSinceLastGif([user(), current], current), Infinity);
+});
+
+test('blocks are separated by blank lines', () => {
+    assert.equal(countBlocks(''), 0);
+    assert.equal(countBlocks('  \n '), 0);
+    assert.equal(countBlocks('One line.\nStill one.'), 1);
+    assert.equal(countBlocks('A\n\nB\n  \nC'), 3);
+    assert.equal(countBlocks('A\n\n\nB\n\n'), 2);
+});
+
+test('a tag after the second paragraph is placed after two blocks', () => {
+    const stripped = stripGifTags('First.\n\nSecond.\n[gif: shrug]\n\nThird.');
+    assert.deepEqual(stripped.placements, [{ term: 'shrug', block: 2 }]);
+    assert.equal(stripped.text, 'First.\n\nSecond.\n\nThird.');
+});
+
+test('a tag in the middle of a paragraph is placed after that paragraph', () => {
+    const stripped = stripGifTags('First.\n\nShe says [gif: wave] hello.\n\nThird.');
+    assert.deepEqual(stripped.placements, [{ term: 'wave', block: 2 }]);
+});
+
+test('a tag at the very start is placed before the first block, at the very end after the last', () => {
+    assert.equal(stripGifTags('[gif: a]\nText.').placements[0].block, 0);
+    assert.equal(stripGifTags('One.\n\nTwo.\n\n[gif: b]').placements[0].block, 2);
+});
+
+test('earlier tags do not change the position of later ones', () => {
+    const stripped = stripGifTags('One.\n[gif: a]\n\nTwo.\n[gif: b]');
+    assert.deepEqual(stripped.placements, [{ term: 'a', block: 1 }, { term: 'b', block: 2 }]);
+});
+
+test('placements leave out tags with no search term', () => {
+    const stripped = stripGifTags('One.\n[gif: "  "]\n[gif: real]');
+    assert.deepEqual(stripped.placements.map(p => p.term), ['real']);
 });

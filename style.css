@@ -18,3 +18,67 @@
 .shirogifs-settings .menu_button {
     white-space: nowrap;
 }
+
+/* The GIF inside a message. */
+.mes_text .shirogifs-inline {
+    position: relative;
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+    margin: 0.6em 0;
+}
+
+/* Written to be more specific than SillyTavern's own rule for pictures inside message text. */
+.mes_text .shirogifs-inline img.shirogifs-img {
+    display: block;
+    max-width: min(100%, 420px);
+    max-height: 320px;
+    border-radius: 8px;
+}
+
+.mes_text .shirogifs-inline .shirogifs-controls {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 6px;
+    color: #fff;
+    font-size: 0.9em;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.65));
+    border-radius: 0 0 8px 8px;
+    opacity: 0;
+    transition: opacity 0.15s;
+}
+
+.mes_text .shirogifs-inline:hover .shirogifs-controls,
+.mes_text .shirogifs-inline:focus-within .shirogifs-controls,
+.mes_text .shirogifs-inline.shirogifs-broken .shirogifs-controls {
+    opacity: 1;
+}
+
+/* Touch screens have no hover, so keep the arrows faintly visible. */
+@media (hover: none) {
+    .mes_text .shirogifs-inline .shirogifs-controls {
+        opacity: 0.8;
+    }
+}
+
+.mes_text .shirogifs-inline .shirogifs-prev,
+.mes_text .shirogifs-inline .shirogifs-next {
+    cursor: pointer;
+    padding: 4px 10px;
+}
+
+.mes_text .shirogifs-inline .shirogifs-disabled {
+    opacity: 0.3;
+    pointer-events: none;
+}
+
+.mes_text .shirogifs-inline.shirogifs-broken img.shirogifs-img {
+    min-width: 160px;
+    min-height: 90px;
+    background: rgba(128, 128, 128, 0.2);
+}
