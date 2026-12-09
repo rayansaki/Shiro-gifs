@@ -1,0 +1,20 @@
+.shirogifs-settings .shirogifs-section {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.shirogifs-settings .shirogifs-row {
+    gap: 8px;
+    margin: 4px 0;
+}
+
+.shirogifs-settings .shirogifs-note {
+    display: block;
+    opacity: 0.8;
+    line-height: 1.35;
+}
+
+.shirogifs-settings .menu_button {
+    white-space: nowrap;
+}

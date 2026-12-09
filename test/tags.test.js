@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { cleanTerm, findGifTags, gifAllowed, parseEvery, repliesSinceLastGif, stripGifTags } from '../src/tags.js';
+
+test('a tag at the end of a reply is found and removed', () => {
+    const stripped = stripGifTags('She groans.\n\n[gif: facepalm]');
+    assert.equal(stripped.text, 'She groans.');
+    assert.deepEqual(stripped.terms, ['facepalm']);
+    assert.equal(stripped.changed, true);
+});
+
+test('letter case and spacing inside the tag do not matter', () => {
+    assert.deepEqual(findGifTags('x [GIF :  awkward   silence ] y').map(t => t.term), ['awkward silence']);
+    assert.deepEqual(findGifTags('[gif:wave]').map(t => t.term), ['wave']);
+});
+
+test('a tag in the middle of a line keeps one space between the words', () => {
+    assert.equal(stripGifTags('Well [gif: shrug] then.').text, 'Well then.');
+    assert.equal(stripGifTags('Well,[gif: shrug]then').text, 'Well, then');
+});
+
+test('a tag alone on its line leaves no blank line behind', () => {
+    assert.equal(stripGifTags('A\n[gif: x]\nB').text, 'A\nB');
+    assert.equal(stripGifTags('[gif: x]\nB').text, 'B');
+    assert.equal(stripGifTags('A\n\n[gif: x]\n\nB').text, 'A\n\nB');
+});
+
+test('several tags are all removed and every term is returned in order', () => {
+    const stripped = stripGifTags('A\n[gif: one]\nB\n[gif: two]');
+    assert.equal(stripped.text, 'A\nB');
+    assert.deepEqual(stripped.terms, ['one', 'two']);
+});
+
+test('text without a tag is returned untouched', () => {
+    const text = 'Hello  there.\n\n\nStill here. [not a tag] [gif]';
+    const stripped = stripGifTags(text);
+    assert.equal(stripped.changed, false);
+    assert.equal(stripped.text, text);
+    assert.deepEqual(stripped.terms, []);
+});
+
+test('a tag with brackets or a line break inside is not a tag', () => {
+    assert.equal(findGifTags('[gif: a [b] c]').length, 0);
+    assert.equal(findGifTags('[gif: a\nb]').length, 0);
+});
+
+test('an empty tag is removed but gives no search term', () => {
+    for (const text of ['Done. [gif: ]', 'Done. [gif: "  "]']) {
+        const stripped = stripGifTags(text);
+        assert.equal(stripped.changed, true);
+        assert.equal(stripped.text, 'Done.');
+        assert.deepEqual(stripped.terms, []);
+    }
+});
+
+test('search terms lose quotes, extra spaces and are cut to 50 characters at a word', () => {
+    assert.equal(cleanTerm('  "the   office"  '), 'the office');
+    const long = cleanTerm('word '.repeat(30));
+    assert.ok(long.length <= 50);
+    assert.ok(!long.endsWith(' '));
+});
+
+test('parseEvery needs a whole number of at least 1', () => {
+    assert.equal(parseEvery('5'), 5);
+    assert.equal(parseEvery(2.9), 2);
+    assert.equal(parseEvery(0), 3);
+    assert.equal(parseEvery('abc'), 3);
+    assert.equal(parseEvery(undefined), 3);
+});
+
+const reply = extra => ({ is_user: false, mes: 'r', extra });
+const user = () => ({ is_user: true, mes: 'u' });
+
+test('the cooldown counts replies since the last GIF, including the current one', () => {
+    const gifReply = reply({ shiro_gif: { url: 'x' } });
+    const r1 = reply();
+    const r2 = reply();
+    const r3 = reply();
+    const chat = [user(), gifReply, user(), r1, user(), r2, user(), r3];
+    assert.equal(repliesSinceLastGif(chat, r1), 1);
+    assert.equal(repliesSinceLastGif(chat, r2), 2);
+    assert.equal(repliesSinceLastGif(chat, r3), 3);
+    assert.equal(gifAllowed(chat, r2, 3), false);
+    assert.equal(gifAllowed(chat, r3, 3), true);
+    assert.equal(gifAllowed(chat, r1, 1), true);
+});
+
+test('with no earlier GIF the cooldown never blocks', () => {
+    const r = reply();
+    assert.equal(gifAllowed([user(), r], r, 10), true);
+});
+
+test('hidden replies still count, system notes and the user do not', () => {
+    const gifReply = reply({ shiro_gif: { url: 'x' } });
+    const hidden = { is_user: false, is_system: true, mes: 'h' };
+    const note = { is_user: false, is_system: true, mes: 'n', extra: { type: 'narrator' } };
+    const current = reply();
+    const chat = [gifReply, user(), hidden, note, current];
+    assert.equal(repliesSinceLastGif(chat, current), 2);
+});
+
+test("the message being processed does not block itself", () => {
+    const current = reply({ shiro_gif: { url: 'old' } });
+    assert.equal(repliesSinceLastGif([user(), current], current), Infinity);
+});

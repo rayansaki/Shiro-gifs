@@ -1,0 +1,55 @@
+<div class="shirogifs-settings">
+    <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>Shiro Gifs</b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+            <div class="shirogifs-section">
+                <label class="checkbox_label" for="shirogifs_enabled">
+                    <input id="shirogifs_enabled" type="checkbox" />
+                    <span>Turn tags like <code>[gif: facepalm]</code> into GIFs</span>
+                </label>
+                <small class="shirogifs-note">
+                    The tag is removed from the reply and the GIF is attached to the message. Tell the model about the tag in your preset.
+                </small>
+
+                <label for="shirogifs_provider">GIF service</label>
+                <select id="shirogifs_provider" class="text_pole">
+                    <option value="giphy">Giphy</option>
+                    <option value="klipy">KLIPY</option>
+                </select>
+
+                <label for="shirogifs_giphy_key">Giphy API key</label>
+                <div class="flex-container alignItemsCenter">
+                    <input id="shirogifs_giphy_key" class="text_pole flex1" type="password" autocomplete="off" spellcheck="false" />
+                    <div class="shirogifs-key-toggle menu_button menu_button_icon fa-solid fa-eye" title="Show or hide the key"></div>
+                </div>
+
+                <label for="shirogifs_klipy_key">KLIPY API key</label>
+                <div class="flex-container alignItemsCenter">
+                    <input id="shirogifs_klipy_key" class="text_pole flex1" type="password" autocomplete="off" spellcheck="false" />
+                    <div class="shirogifs-key-toggle menu_button menu_button_icon fa-solid fa-eye" title="Show or hide the key"></div>
+                </div>
+                <small class="shirogifs-note">
+                    Keys are saved in this SillyTavern's settings file, in plain text, where other extensions can read them.
+                    Giphy keys: <a href="https://developers.giphy.com/" target="_blank" rel="noopener">developers.giphy.com</a>.
+                    KLIPY keys: <a href="https://klipy.com/developers" target="_blank" rel="noopener">klipy.com/developers</a>.
+                </small>
+
+                <label for="shirogifs_rating">Content rating (highest allowed)</label>
+                <select id="shirogifs_rating" class="text_pole"></select>
+
+                <label for="shirogifs_every">At most one GIF every N replies</label>
+                <input id="shirogifs_every" class="text_pole" type="number" min="1" step="1" />
+                <small class="shirogifs-note">
+                    With 3, a reply that gets a GIF is followed by two replies without one. A tag asked for during that time is removed and no GIF is shown.
+                </small>
+
+                <div class="flex-container alignItemsCenter shirogifs-row">
+                    <div id="shirogifs_test" class="menu_button">Test search</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
